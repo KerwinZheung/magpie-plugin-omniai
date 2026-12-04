@@ -13,6 +13,15 @@
 // 签到的调度由 magpie 负责（auth.checkin 钩子，每个北京日调一次），插件只实现
 // 「怎么签」，不做定时器。
 
+import { packChatHistory } from "./chat-history.mjs";
+import {
+  createTurnLimitCache,
+  DEFAULT_TURN_LIMIT,
+  parseTurnLimit,
+  turnLimitScope,
+} from "./turn-limits.mjs";
+import { inspectStreamTurnLimit } from "./stream-limits.mjs";
+
 const PROVIDER = "omniai";
 const DEFAULT_BASE = "https://sub.omniai.cc";
 
@@ -290,12 +299,59 @@ function buildModelMap(ids) {
   return out;
 }
 
+function chatUserCount(messages) {
+  return Array.isArray(messages) ? messages.filter((message) => message?.role === "user").length : 0;
+}
+
+function chatBodyWithLimit(text, maxTurns) {
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return text;
+  const packed = packChatHistory(body.messages, maxTurns);
+  if (packed === body.messages) return text;
+  return JSON.stringify({ ...body, messages: packed });
+}
+
+function bytesToText(body) {
+  if (typeof body === "string") return body;
+  if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+  if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body);
+  return null;
+}
+
+function responseUrl(input, baseUrl) {
+  try {
+    return new URL(input instanceof Request ? input.url : String(input), baseUrl);
+  } catch {
+    return null;
+  }
+}
+
+function apiKeyFromAuth(auth) {
+  return String(auth?.key ?? auth?.apiKey ?? auth?.metadata?.apiKey ?? "").trim();
+}
+
+async function errorTurnLimit(response) {
+  if (response.ok) return undefined;
+  try {
+    return parseTurnLimit(await response.clone().json());
+  } catch {
+    return undefined;
+  }
+}
+
 // ---------------------------------------------------------------- 插件主体
 
 export const OmniAIPlugin = async (input, options) => {
   const baseUrl = String(options?.baseUrl ?? DEFAULT_BASE).replace(/\/+$/, "");
   const panelBase = `${baseUrl}/api/v1`;
   const apiBase = `${baseUrl}/v1`;
+  const historyPacking = options?.historyPacking !== false;
+  const turnLimits = createTurnLimitCache(input?.directory ?? input?.worktree);
 
   return {
     config: async (cfg) => {
@@ -513,6 +569,93 @@ export const OmniAIPlugin = async (input, options) => {
           ...(Number.isFinite(amount) ? { credit: amount } : {}),
           ...(Number.isFinite(streak) ? { streak: streak + 1 } : {}),
           message: `签到成功，获得 $${Number.isFinite(amount) ? amount.toFixed(2) : "?"} 额度`,
+        };
+      },
+
+      async loader(getAuth) {
+        const auth = await getAuth();
+        const key = apiKeyFromAuth(auth);
+        if (!key) return {};
+
+        return {
+          baseURL: apiBase,
+          apiKey: key,
+          async fetch(request, init) {
+            const url = responseUrl(request, apiBase);
+            const headers = new Headers(init?.headers ?? (request instanceof Request ? request.headers : undefined));
+            if (!url || url.origin !== new URL(apiBase).origin) {
+              headers.delete("authorization");
+              headers.delete("x-api-key");
+              return fetch(request, { ...init, headers });
+            }
+            if (!headers.has("authorization") && !headers.has("x-api-key")) {
+              headers.set("authorization", `Bearer ${key}`);
+            }
+
+            const method = String(init?.method ?? (request instanceof Request ? request.method : "GET")).toUpperCase();
+            const isChat = method === "POST" && url.pathname.endsWith("/chat/completions");
+            let body = init?.body;
+            if (body == null && request instanceof Request && request.body) {
+              body = await request.clone().text();
+            }
+            const originalText = isChat ? bytesToText(body) : null;
+            let serialized = originalText;
+            let scope;
+            let packed = false;
+
+            if (historyPacking && originalText !== null) {
+              try {
+                const parsed = JSON.parse(originalText);
+                if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
+                  scope = turnLimitScope(apiBase, key, parsed.model);
+                  const cachedLimit = await turnLimits.get(scope);
+                  const effectiveLimit = cachedLimit ?? DEFAULT_TURN_LIMIT;
+                  serialized = chatBodyWithLimit(originalText, effectiveLimit);
+                  packed = serialized !== originalText;
+                }
+              } catch {
+                // Leave non-JSON and unrelated request bodies untouched.
+              }
+            }
+
+            const nextInit = { ...init, headers };
+            if (serialized !== null && serialized !== originalText) {
+              body = serialized;
+              nextInit.body = body;
+              headers.delete("content-length");
+              headers.delete("content-encoding");
+            } else if (init?.body != null) {
+              nextInit.body = init.body;
+            }
+            if (headers.has("x-api-key")) nextInit.redirect = "manual";
+
+            const fetchRequest = () => request instanceof Request ? request.clone() : request;
+            let response = await fetch(fetchRequest(), nextInit);
+            let feedback;
+            if (packed && scope) {
+              const inspected = await inspectStreamTurnLimit(
+                response,
+                (limit) => turnLimits.remember(scope, limit),
+                { peek: true },
+              );
+              response = inspected.response;
+              feedback = inspected.limit;
+            }
+            if (feedback === undefined) feedback = await errorTurnLimit(response);
+
+            if (historyPacking && scope && feedback !== undefined) {
+              await turnLimits.remember(scope, feedback);
+              const retryLimit = await turnLimits.get(scope) ?? feedback;
+              const retryBody = chatBodyWithLimit(originalText, retryLimit);
+              if (retryBody !== serialized && chatUserCount(JSON.parse(retryBody).messages) <= retryLimit) {
+                if (response.body) await response.body.cancel().catch(() => {});
+                headers.delete("content-length");
+                headers.delete("content-encoding");
+                response = await fetch(fetchRequest(), { ...nextInit, headers, body: retryBody });
+              }
+            }
+            return response;
+          },
         };
       },
     },

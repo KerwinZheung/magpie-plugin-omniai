@@ -1,15 +1,21 @@
 {
   "name": "magpie-plugin-omniai",
   "version": "0.1.0",
-  "description": "magpie provider plugin: OmniAI (sub.omniai.cc) OpenAI 兼容网关，支持邮箱密码登录、自动创建 API key 与每日自动签到",
+  "description": "magpie provider plugin: OmniAI (sub.omniai.cc) OpenAI 兼容网关，支持自动 key、每日签到和长会话历史合并",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "chat-history.mjs",
+    "turn-limits.mjs",
+    "stream-limits.mjs",
     "README.md",
     "LICENSE",
     "icon.svg"
   ],
+  "scripts": {
+    "test": "node --test"
+  },
   "keywords": [
     "magpie",
     "magpie-plugin",
@@ -35,6 +41,8 @@
       "zh": "OmniAI（sub.omniai.cc）OpenAI 兼容网关：邮箱密码登录，自动创建 API key、同步模型列表，支持每日自动签到。"
     },
     "maxConcurrency": 4,
-    "options": {}
+    "options": {
+      "historyPacking": true
+    }
   }
 }

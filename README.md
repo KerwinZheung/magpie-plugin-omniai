@@ -14,6 +14,7 @@ OmniAI 是基于 [Sub2API](https://github.com/Wei-Shaw/sub2api) 的 AI 网关，
 | 余额显示 | 读 `/api/v1/auth/me` 的余额字段，magpie 账号卡片可看余额 |
 | 每日签到 | 支持。`GET /api/checkin/status` 查状态，`POST /api/checkin` 领取，连续签到每天多领 $10 |
 | 自动签到 | 支持。magpie 每个北京日自动调一次（开关在设置里：`pluginCheckins.omniai`） |
+| 长会话历史合并 | 默认开启。超过已知轮数上限后，将早期消息按原始 JSON 归档到一条 user 消息中，保留近期历史并继续复用同一会话 |
 
 ## 安装
 
@@ -40,6 +41,11 @@ magpie plugin add "$PWD"
 | 选项 | 默认值 | 说明 |
 |---|---|---|
 | `baseUrl` | `https://sub.omniai.cc` | 站点地址。用自建 Sub2API 时改成自己的域名 |
+| `historyPacking` | `true` | 合并超出已知轮数上限的早期历史；设为 `false` 可关闭 |
+
+历史合并只处理 OpenAI 兼容的 `/chat/completions` 请求。默认上限为 100 轮；若网关明确返回更低的上限，插件会缓存观察值并对当前请求重试一次。插件保留系统/开发者消息、近期历史和完整的工具调用与结果；更早的消息以角色和字段完整的 JSON 记录放入一条 user 消息，图片等用户媒体仍作为原生内容发送。缓存只保存网关、API key 和模型组合的 SHA-256 哈希、轮数和观察时间，不写入 API key 原文。
+
+历史合并不生成摘要，也不会减少历史占用的 token；它只改变早期消息的组织形式，以便继续使用同一会话。关闭 `historyPacking` 后，超限请求由网关按其原有方式处理。
 
 ## 实现说明
 
