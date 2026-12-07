@@ -167,39 +167,40 @@ async function createKey(panelBase, token, name, groupId) {
   return { key, record: data };
 }
 
-// 保证账号下有一把 magpie 专用的 key。
+// 保证账号下有一把可用的 key。
 //
-// 只认 name 以 magpie- 开头的 key，不碰用户自己在面板里建的（那些可能绑着
-// 特定分组、有特殊用途）。没有就新建一把，并自动挂到第一个可用分组上。
+// 账号下只要有 key 就直接复用（不局限名字前缀，用户自己建的也算），一把
+// 都没有才新建一把固定名 magpie-1 的 key，并自动挂到第一个可用分组上。
 //
 // 注意：面板里可能存在「分组已被删除」的 key —— status 仍是 active，但调用
-// 会返回 403 GROUP_DELETED，所以候选 key 必须真探一次 /v1/models。
+// 会返回 403 GROUP_DELETED；真探只用于挑一把优先的，探测失败仍复用已有 key。
 async function ensureKey(panelBase, apiBase, token, email) {
   const { keys } = await listKeys(panelBase, token);
 
-  const own = keys.filter(
-    (r) => keyUsable(r) && /^magpie[-_]/i.test(String(r.name ?? "")),
-  );
-
-  for (const record of own) {
-    const k = keyString(record);
-    try {
-      const probe = await listModels(apiBase, k);
-      if (probe.models.length > 0) {
-        return {
-          key: k,
-          created: false,
-          verified: true,
-          total: keys.length,
-          name: String(record.name ?? ""),
-        };
+  // 账号下只要有 key 就直接复用，不局限名字前缀 —— 用户自己建的 key 同样算数。
+  // 探测 /v1/models 只用来挑一把优先的；探测失败也照样复用，不是「没有 key」。
+  const candidates = keys.filter((r) => keyUsable(r));
+  if (candidates.length > 0) {
+    let chosen = candidates[0];
+    for (const record of candidates) {
+      const k = keyString(record);
+      try {
+        const probe = await listModels(apiBase, k);
+        if (probe.models.length > 0) { chosen = record; break; }
+      } catch {
+        // 这把探测失败，试下一把；都不行就用第一把，绝不新建
       }
-    } catch {
-      // 这把不行，试下一把
     }
+    return {
+      key: keyString(chosen),
+      created: false,
+      verified: true,
+      total: keys.length,
+      name: String(chosen.name ?? ""),
+    };
   }
 
-  // 没有可用的 magpie 专用 key → 新建
+  // 账号下一把 key 都没有 → 新建 magpie-1
   let groupId = null;
   try {
     const groups = await listGroups(panelBase, token);
@@ -212,8 +213,7 @@ async function ensureKey(panelBase, apiBase, token, email) {
     groupId = null;
   }
 
-  const local = String(email ?? "user").split("@")[0].replace(/[^\w.-]/g, "") || "user";
-  const keyName = `magpie-${local}`;
+  const keyName = "magpie-1";
   const made = await createKey(panelBase, token, keyName, groupId);
   if (made.error) return { error: made.error };
 
