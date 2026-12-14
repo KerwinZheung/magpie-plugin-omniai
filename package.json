@@ -1,11 +1,12 @@
 {
   "name": "magpie-plugin-omniai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "magpie provider plugin: OmniAI (sub.omniai.cc) OpenAI 兼容网关，支持邮箱密码登录、自动创建 API key 与每日自动签到",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "contexts.mjs",
     "README.md",
     "LICENSE",
     "icon.svg"

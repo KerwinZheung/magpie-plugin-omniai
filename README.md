@@ -15,6 +15,33 @@ OmniAI 是基于 [Sub2API](https://github.com/Wei-Shaw/sub2api) 的 AI 网关，
 | 每日签到 | 支持。`GET /api/checkin/status` 查状态，`POST /api/checkin` 领取，连续签到每天多领 $10 |
 | 自动签到 | 支持。magpie 每个北京日自动调一次（开关在设置里：`pluginCheckins.omniai`） |
 
+## 上下文窗口（v0.2.0 新）
+
+规则很简单：**不设置默认 200K，设置了就完全按你设置的来**（不会被插件默认值压回去）。
+
+优先级（从高到低）：
+
+1. magpie 单模型设置：`magpie model context <provider>/<model> 1m`
+2. magpie 整站设置：`magpie model context "<provider>/*" 300k`
+3. 插件配置项里的 `contextWindow`（可选）
+4. 什么都不设 → **200000**（200K）
+
+支持**多个模型不同的上下文长度**，例如 A 模型 1M、B 模型 300K：
+
+```powershell
+magpie model context omniai/gpt-6.1-sol 1m
+magpie model context omniai/gpt-5.2 300k
+magpie model spec omniai/gpt-6.1-sol   # 验证：context 1000000
+```
+
+插件配置项（可选，一般不用动）：
+
+```json
+{ "contextWindow": 512000, "outputWindow": 64000, "contexts": { "gpt-6.1-sol": 1050000 } }
+```
+
+输出窗口（output）同理：整站/单模型设置生效，默认 32000。
+
 ## 安装
 
 ```bash
